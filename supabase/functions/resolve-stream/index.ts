@@ -33,14 +33,26 @@ async function sharedLinks(ids: string[]): Promise<Map<string, { url: string; ex
   return out
 }
 
-async function handleBatch(userClient: ReturnType<typeof createClient>, profileId: string, raw: unknown[], refreshIds: unknown): Promise<Response> {
+/** Autorise cet abonné à partager, pendant 15 min, le lien qu'il va débrider pour ces films (share_unlocked_links). */
+async function grantShare(userId: string, titleIds: string[]): Promise<void> {
+  if (titleIds.length === 0) return
+  const expires_at = new Date(Date.now() + 15 * 60_000).toISOString()
+  const { error } = await adminClient()
+    .from('unlocked_link_grants')
+    .upsert(titleIds.map((title_id) => ({ user_id: userId, title_id, expires_at })))
+  if (error) console.warn('[resolve-stream] autorisation de partage non enregistrée', error.message)
+}
+
+async function handleBatch(userClient: ReturnType<typeof createClient>, userId: string, profileId: string, raw: unknown[], refreshIds: unknown): Promise<Response> {
   const ids = [...new Set(raw.filter((x): x is string => typeof x === 'string' && UUID.test(x)))].slice(0, 24)
   if (ids.length === 0) return json({ items: [] })
 
   // Profil, titres visibles (RLS = publiés, films) et sources : trois requêtes indépendantes, lancées ensemble
   const refresh = new Set(Array.isArray(refreshIds) ? refreshIds.filter((x): x is string => typeof x === 'string') : [])
-  const [profRes, titlesRes, srcRes, shared] = await Promise.all([
+  const [profRes, gateRes, titlesRes, srcRes, shared] = await Promise.all([
     userClient.from('viewer_profiles').select('is_kids_profile').eq('id', profileId).maybeSingle(),
+    // profil protégé par PIN : déverrouillé dans cette session ? (verdict indépendant du titre)
+    userClient.rpc('can_profile_watch', { p_profile_id: profileId, p_title_id: ids[0] }),
     userClient.from('titles').select('id').in('id', ids).eq('type', 'movie'),
     adminClient()
       .from('media_sources')
@@ -52,7 +64,7 @@ async function handleBatch(userClient: ReturnType<typeof createClient>, profileI
     sharedLinks(ids.filter((id) => !refresh.has(id))), // ceux dont le client a vu le lien mourir sont re-débridés
   ])
   const prof = profRes.data
-  if (!prof) return json({ error: 'profile_required' }, 403)
+  if (!prof || gateRes.error || gateRes.data === 'profile_not_found' || gateRes.data === 'profile_locked') return json({ error: 'profile_required' }, 403)
   let allowed = (titlesRes.data ?? []).map((t: { id: string }) => t.id)
   if (prof.is_kids_profile) {
     const verdicts = await Promise.all(allowed.map((id) => userClient.rpc('can_profile_watch', { p_profile_id: profileId, p_title_id: id })))
@@ -88,6 +100,7 @@ async function handleBatch(userClient: ReturnType<typeof createClient>, profileI
       }),
     )
   ).flat()
+  await grantShare(userId, items.filter((it) => it.clientDebrid).map((it) => it.titleId)) // attendu : le navigateur partagera le lien juste après son débridage
   return json({ items })
 }
 
@@ -113,7 +126,7 @@ async function handle(req: Request): Promise<Response> {
   const direct = body.direct === true
   if (audio !== undefined && !/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(audio)) return json({ error: 'invalid_audio' }, 400)
   if (!profileId || !UUID.test(profileId)) return json({ error: 'profile_required' }, 400)
-  if (Array.isArray(body.titleIds)) return await handleBatch(userClient, profileId, body.titleIds, body.refreshIds)
+  if (Array.isArray(body.titleIds)) return await handleBatch(userClient, authRes.data.user.id, profileId, body.titleIds, body.refreshIds)
   if (!titleId || !UUID.test(titleId) || (episodeId && !UUID.test(episodeId))) return json({ error: 'invalid_ids' }, 400)
 
   // 3. Titre visible par l'utilisateur (RLS) → publié ; droits du profil (Enfants) ; sources — en parallèle pour un film
@@ -133,8 +146,9 @@ async function handle(req: Request): Promise<Response> {
   ])
   const title = titleRes.data
   if (!title) return json({ error: 'title_not_found' }, 404)
+  if (verdictRes.error) return json({ error: 'db_error' }, 503) // jamais de lecture sans verdict (profil, PIN, Enfants)
   const verdict = verdictRes.data
-  if (verdict === 'profile_not_found') return json({ error: 'profile_required' }, 403)
+  if (verdict === 'profile_not_found' || verdict === 'profile_locked') return json({ error: 'profile_required' }, 403)
   if (verdict === 'kids_restricted') return json({ error: 'kids_restricted' }, 403)
 
   if (title.type === 'series' && !episodeId) return json({ error: 'episode_required' }, 400)
@@ -200,6 +214,7 @@ async function handle(req: Request): Promise<Response> {
       if (r.clientDebrid) {
         // Débridage côté navigateur : rien à mettre en cache (la clé ne doit pas traîner dans Redis)
         if (!preview) await background(admin.rpc('mark_source_streamed', { p_source_id: src.id }))
+        if (!episodeId) await grantShare(authRes.data.user.id, [titleId]) // attendu : le navigateur partagera le lien juste après son débridage
         return json({ url: '', clientDebrid: r.clientDebrid, provider: src.provider, quality: src.quality, sourceId: src.id, qualities, audios, audio: src.audio_languages ?? [], expiresAt: Date.now() + 2 * 3600 * 1000, cached: false })
       }
       const expiresAt = Date.now() + r.ttl * 1000

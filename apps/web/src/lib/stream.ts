@@ -6,6 +6,7 @@ import { fetchSubtitles, type SubtitleTrack } from '@/lib/subtitles'
 import { DebridClientError, unlockInBrowser, type ClientDebrid } from '@/lib/alldebrid'
 import { isGoneError, reportDeadTitle } from '@/lib/dead-files'
 import { shareLink } from '@/lib/shared-links'
+import { clearAllActiveProfiles } from '@/lib/viewer-profiles'
 
 export type Quality = Enums<'video_quality'>
 
@@ -154,6 +155,8 @@ async function resolveStreamOnce(supabase: TypedSupabaseClient, params: ResolveP
   if (error) {
     if (error instanceof FunctionsHttpError) {
       const body = (await error.context.json().catch(() => ({}))) as { error?: StreamErrorCode }
+      // profil absent ou protégé par PIN non déverrouillé dans cette session → « Qui est-ce ? »
+      if (body.error === 'profile_required') clearAllActiveProfiles()
       throw new StreamError(body.error && body.error in STREAM_ERROR_MESSAGES ? body.error : 'unknown')
     }
     throw new StreamError('network')
