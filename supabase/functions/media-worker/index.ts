@@ -32,7 +32,8 @@ function r2Config(): R2 | null {
   const secretAccessKey = Deno.env.get('R2_SECRET_ACCESS_KEY')
   const bucket = Deno.env.get('R2_BUCKET')
   const publicBase = (Deno.env.get('R2_PUBLIC_BASE_URL') ?? '').replace(/\/+$/, '')
-  if (!account || !accessKeyId || !secretAccessKey || !bucket || !/^https:\/\/[a-z0-9.-]+(\/[a-z0-9._~-]+)*$/i.test(publicBase)) {
+  // valeurs d'exemple (« xxx ») = non configuré : un Account ID Cloudflare fait 32 caractères hexadécimaux
+  if (!account || !/^[0-9a-f]{32}$/i.test(account) || !accessKeyId || /^x+$/i.test(accessKeyId) || !secretAccessKey || /^x+$/i.test(secretAccessKey) || !bucket || /pub-x+\.r2\.dev/i.test(publicBase) || !/^https:\/\/[a-z0-9.-]+(\/[a-z0-9._~-]+)*$/i.test(publicBase)) {
     r2 = null
     return r2
   }
