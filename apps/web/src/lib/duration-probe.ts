@@ -8,7 +8,7 @@ import { hasExactLength, setExactLength } from '@/lib/model-names'
 // (la durée est enregistrée dans la base). Sans elle, le tri « plus longues » se fiait à une estimation d'après la taille du fichier.
 //  • page d'un modèle : toutes ses vidéos sans durée sont lues, puis le tri est recalculé ;
 //  • jaquettes affichées ailleurs : lues au passage (priorité basse, le survol et le lecteur passent devant).
-// (Les aperçus des jaquettes sont désormais des GIF stockés : ils ne prennent plus de connexion à l'hébergeur.)
+// (Les aperçus des jaquettes sont désormais des images animées stockées : ils ne prennent plus de connexion à l'hébergeur.)
 const CHUNK = 24 // liens résolus en un seul appel serveur
 // vidéos lues en même temps (l'hébergeur n'en sert qu'une dizaine à la fois) : page d'un modèle / jaquettes vues au passage
 const PARALLEL_URGENT = 8

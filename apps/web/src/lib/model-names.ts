@@ -162,7 +162,7 @@ export function useCoverPos(titleId: string): number | null | undefined {
 }
 
 /**
- * Aperçu animé du titre (GIF / WebP fabriqué une fois par le travailleur autonome), chargé par lots avec le nom du modèle :
+ * Aperçu animé du titre (WebP animé / GIF fabriqué une fois par le travailleur autonome), chargé par lots avec le nom du modèle :
  * aucun appel d'API propre aux aperçus. undefined = pas encore chargé ; null = pas (encore) d'aperçu pour cette vidéo.
  */
 export function usePreviewUrl(titleId: string): string | null | undefined {

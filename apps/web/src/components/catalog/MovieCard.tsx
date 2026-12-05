@@ -59,7 +59,7 @@ export function MovieCard({ title, variant = 'poster', progress, watch, favorite
   const content = (
     <>
       {/* jaquette par défaut : image prise par le travailleur autonome (même cadrage que l'aperçu), sinon fond noir uni ;
-          au survol, l'aperçu animé stocké (GIF) la recouvre */}
+          au survol, l'aperçu animé stocké (WebP) la recouvre */}
       {src && isStillCover(src) ? (
         <img
           src={src}

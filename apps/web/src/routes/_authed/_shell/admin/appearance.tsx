@@ -436,7 +436,7 @@ function AppearanceAdmin() {
         </div>
       </Section>
 
-      <Section title="Bannière d’accueil" hint="Le grand bloc des nouveautés en haut de l’accueil, et le fond animé des pages de titre (l’aperçu GIF de la vidéo).">
+      <Section title="Bannière d’accueil" hint="Le grand bloc des nouveautés en haut de l’accueil, et le fond animé des pages de titre (l’aperçu animé de la vidéo).">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <label className="flex items-center gap-2 self-end text-sm">
             <input type="checkbox" checked={preview.bannerVideo} onChange={(e) => edit('preview', { bannerVideo: e.target.checked })} /> Aperçu animé en fond de la bannière
@@ -464,7 +464,7 @@ function AppearanceAdmin() {
         <Demo label="Jaquette au repos" width={120} ratio="2 / 3" fit={cardFitCss(preview.cardFit)} pos={CSS_POS.center} />
       </Section>
 
-      <Section title="Jaquette survolée" hint="Ce qu’on voit en passant la souris : l’aperçu animé (GIF muet de ~3 s, fabriqué une fois par vidéo), dans la miniature.">
+      <Section title="Jaquette survolée" hint="Ce qu’on voit en passant la souris : l’aperçu animé (WebP animé muet de ~3 s, fabriqué une fois par vidéo), dans la miniature.">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Ajustement">
             <FitSelect value={preview.fit} onChange={(v) => edit('preview', { fit: v })} />

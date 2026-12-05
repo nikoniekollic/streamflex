@@ -10,7 +10,7 @@ const STEP_MS = 3200 // durée d'un aperçu animé (4 extraits de 0,8 s)
 const known = new Map<string, string[]>() // modèle → vidéos tirées au hasard (gardées : second survol instantané)
 
 /**
- * Aperçu d'un modèle : les aperçus animés stockés (GIF) de quelques-unes de ses vidéos tirées au hasard, l'un après l'autre.
+ * Aperçu d'un modèle : les aperçus animés stockés (WebP) de quelques-unes de ses vidéos tirées au hasard, l'un après l'autre.
  * Une seule requête (tirage des vidéos, gardé pour la session) ; aucun débridage, aucune vidéo chargée.
  */
 export function ModelPreview({ modelId, active }: { modelId: string; active: boolean }) {

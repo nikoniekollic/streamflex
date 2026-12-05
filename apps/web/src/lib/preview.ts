@@ -6,7 +6,7 @@ import { isGoneError, reportDeadTitle } from '@/lib/dead-files'
 
 // Liens de lecture débridés à la demande, pour les OUTILS seulement : moment de la jaquette (admin), lecture des durées
 // (page d'un modèle, panneau admin) et préparation du lecteur. Les jaquettes n'en demandent plus : leurs aperçus sont des
-// GIF fabriqués une fois par le travailleur autonome et stockés (titles.preview_path, voir components/catalog/HoverPreview).
+// images animées (WebP) fabriquées une fois par le travailleur autonome et stockés (titles.preview_path, voir components/catalog/HoverPreview).
 //  • une requête serveur par lot (jusqu'à 24 films), débridage 8 en parallèle, budget Alldebrid (limite : 600/min) ;
 //  • liens gardés en mémoire seulement, le temps de la visite (plus aucun cache dans le navigateur).
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

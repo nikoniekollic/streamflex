@@ -5,7 +5,7 @@
 //  • claim  : lot de vidéos à traiter (durée inconnue / pas d'image de jaquette) + clé Alldebrid pour les débrider ;
 //  • report : durées lues, fichiers supprimés (vérifiés ensuite par la surveillance 1fichier), échecs (réessayés plus tard) ;
 //  • still  : image de jaquette (WebP, 60 Ko au plus) → bucket « stills », devient la jaquette par défaut du film ;
-//  • claim_previews / preview / preview_report : aperçus animés (GIF ou WebP muet de ~3 s) fabriqués une fois par vidéo
+//  • claim_previews / preview / preview_report : aperçus animés (WebP animé muet de ~3 s ; GIF en option) fabriqués une fois par vidéo
 //    → bucket « previews » (<id>.gif|webp) + titles.preview_path ; affichés au survol des jaquettes sans aucun appel d'API.
 import { json } from '../_shared/cors.ts'
 import { adminClient } from '../_shared/admin-client.ts'
@@ -153,7 +153,7 @@ Deno.serve(async (req) => {
       }
       case 'preview': {
         const id = String(body.id ?? '')
-        const format = body.format === 'webp' ? 'webp' : 'gif'
+        const format = body.format === 'gif' ? 'gif' : 'webp'
         if (!UUID.test(id) || typeof body.image !== 'string') return json({ error: 'invalid' }, 400)
         let bytes: Uint8Array
         try {

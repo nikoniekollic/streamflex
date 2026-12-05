@@ -3,13 +3,13 @@
 Tourne en arrière-plan sur le PC de l'admin (connexion de particulier : Alldebrid et 1fichier refusent les serveurs).
 Boucle : demande un lot de vidéos au site (fonction media-worker), débride chaque lien avec Alldebrid, lit la durée
 (ffprobe), prend une image au moment de la jaquette (ffmpeg, WebP ~8 Ko) et renvoie le tout.
-Quand il n'y a plus de durées ni d'images à faire, il fabrique les APERÇUS ANIMÉS manquants (GIF muet de ~3 s : 4 extraits
+Quand il n'y a plus de durées ni d'images à faire, il fabrique les APERÇUS ANIMÉS manquants (WebP animé muet de ~3 s, ~120 Ko : 4 extraits
 de 0,8 s pris à 15 %, 38 %, 62 % et 85 % de la vidéo), une seule fois par vidéo : le site les affiche au survol des jaquettes
 sans plus jamais débrider de lien pour ça. Rien à faire : pause 10 min.
 Un fichier que le débrideur dit supprimé est signalé ; la surveillance 1fichier le vérifie et le retire du site.
 
 Réglages : worker.env à côté de ce fichier (SUPABASE_URL, WORKER_SECRET, PARALLEL facultatif,
-           PREVIEW_FORMAT=gif|webp facultatif : gif par défaut ; webp = WebP animé, 3 à 4 fois plus léger).
+           PREVIEW_FORMAT=webp|gif facultatif : WebP animé par défaut (~120 Ko) ; gif = ~900 Ko, 7,6 fois plus lourd).
 Mesure   : py media_worker.py --sample 5  → fabrique 5 aperçus (GIF et WebP) dans le dossier sample/, sans rien envoyer.
 Journal  : worker.log à côté de ce fichier.
 Lancement automatique à l'ouverture de session : setup_worker.ps1.
@@ -92,7 +92,7 @@ class Worker:
         self.ffmpeg = str(Path(ffdir) / "ffmpeg.exe") if ffdir else shutil.which("ffmpeg")
         self.ffprobe = str(Path(ffdir) / "ffprobe.exe") if ffdir else shutil.which("ffprobe")
         self.busy_until = 0.0
-        self.preview_format = "webp" if (env.get("PREVIEW_FORMAT") or "").lower() == "webp" else "gif"
+        self.preview_format = "gif" if (env.get("PREVIEW_FORMAT") or "").lower() == "gif" else "webp"
 
     # ───────── site
     def call(self, action: str, **payload) -> dict:
@@ -168,7 +168,7 @@ class Worker:
                 return None
         return None
 
-    def preview(self, url: str, dur: float, fmt: str = "gif") -> bytes | None:
+    def preview(self, url: str, dur: float, fmt: str = "webp") -> bytes | None:
         """Aperçu animé muet : 4 extraits de 0,8 s (8 images/s) mis bout à bout, en boucle. Taille d'une jaquette."""
         # (largeur, couleurs) : 2e essai plus petit si le premier dépasse la limite
         for width, colors, quality in ((320, 128, 45), (240, 64, 30)):

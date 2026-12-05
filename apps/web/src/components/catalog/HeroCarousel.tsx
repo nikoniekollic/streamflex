@@ -20,7 +20,7 @@ const imageOf = (t: CatalogTitle) => {
   return src ? (isModelCover(src) ? stripModelMark(src) : src) : null
 }
 
-/** Aperçu animé stocké (GIF) derrière la slide active (écrans larges, mouvement autorisé) : aucun appel d'API. */
+/** Aperçu animé stocké (WebP) derrière la slide active (écrans larges, mouvement autorisé) : aucun appel d'API. */
 function SlideVideo({ titleId, active }: { titleId: string; active: boolean }) {
   const { preview: cfg } = useSiteSettings()
   const [wide, setWide] = useState(false)
