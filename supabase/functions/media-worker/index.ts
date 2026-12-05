@@ -4,7 +4,9 @@
 // x-worker-secret), sans session utilisateur (verify_jwt = false).
 //  • claim  : lot de vidéos à traiter (durée inconnue / pas d'image de jaquette) + clé Alldebrid pour les débrider ;
 //  • report : durées lues, fichiers supprimés (vérifiés ensuite par la surveillance 1fichier), échecs (réessayés plus tard) ;
-//  • still  : image de jaquette (WebP, 60 Ko au plus) → bucket « stills », devient la jaquette par défaut du film.
+//  • still  : image de jaquette (WebP, 60 Ko au plus) → bucket « stills », devient la jaquette par défaut du film ;
+//  • claim_previews / preview / preview_report : aperçus animés (GIF ou WebP muet de ~3 s) fabriqués une fois par vidéo
+//    → bucket « previews » (<id>.gif|webp) + titles.preview_path ; affichés au survol des jaquettes sans aucun appel d'API.
 import { json } from '../_shared/cors.ts'
 import { adminClient } from '../_shared/admin-client.ts'
 import { getSecret } from '../_shared/secrets.ts'
@@ -13,6 +15,9 @@ import { background } from '../_shared/background.ts'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const STILLS_MAX_MB = 850 // offre gratuite Supabase : 1 Go de stockage ; au-delà, durées seulement
 const STILL_MAX_BYTES = 60_000
+const PREVIEW_MAX_BYTES = 1_572_864 // = limite du bucket « previews »
+// plafond de tout ce que fabrique le travailleur (images + aperçus) ; offre gratuite : 1 Go. Réglable : secret STORAGE_MAX_MB
+const STORAGE_MAX_MB_DEFAULT = 900
 const STORAGE_TTL_MS = 2 * 60_000
 const STATS_TTL_MS = 10 * 60_000
 
@@ -43,6 +48,23 @@ function refreshStats() {
   )
 }
 
+// Aperçus restant à fabriquer (pour le journal seulement, en arrière-plan)
+let pstats: { at: number; data: Record<string, number> } = { at: 0, data: {} }
+let pstatsRunning = false
+function refreshPreviewStats() {
+  if (pstatsRunning || Date.now() - pstats.at < STATS_TTL_MS) return
+  pstatsRunning = true
+  pstats.at = Date.now()
+  void background(
+    adminClient()
+      .rpc('media_worker_preview_stats')
+      .then(({ data }) => {
+        if (data) pstats = { at: Date.now(), data: data as Record<string, number> }
+      })
+      .then(() => (pstatsRunning = false), () => (pstatsRunning = false)),
+  )
+}
+
 /** Comparaison à temps constant (la clé ne se devine pas caractère par caractère). */
 function sameSecret(a: string, b: string): boolean {
   const x = new TextEncoder().encode(a)
@@ -62,6 +84,9 @@ function b64ToBytes(s: string): Uint8Array {
 /** Vrai fichier WebP (en-tête RIFF....WEBP) : rien d'autre n'entre dans le bucket public. */
 const isWebp = (b: Uint8Array) =>
   b.length > 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50
+
+/** Vrai GIF animé (GIF87a / GIF89a). */
+const isGif = (b: Uint8Array) => b.length > 6 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38 && (b[4] === 0x37 || b[4] === 0x39) && b[5] === 0x61
 
 Deno.serve(async (req) => {
   if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405)
@@ -111,6 +136,46 @@ Deno.serve(async (req) => {
         const { data, error } = await db.rpc('media_worker_still', { p_title: id, p_url: url, p_pos: pos })
         if (error) return json({ error: 'db_error', message: error.message }, 500)
         return json({ ok: true, applied: data === true })
+      }
+      case 'claim_previews': {
+        const mb = await storageMb()
+        const max = Number(await getSecret('STORAGE_MAX_MB')) || STORAGE_MAX_MB_DEFAULT
+        refreshPreviewStats()
+        const st = { ...pstats.data, storage_mb: mb, storage_max_mb: max }
+        if (mb >= max) return json({ items: [], debrid: null, room: false, stats: st })
+        const n = Math.min(50, Math.max(1, Number(body.n) || 12))
+        const { data, error } = await db.rpc('media_worker_claim_previews', { p_n: n })
+        if (error) return json({ error: 'db_error', message: error.message }, 500)
+        const items = (data ?? []) as unknown[]
+        const key = items.length ? await getSecret('ALLDEBRID_API_KEY') : undefined
+        const agent = (await getSecret('ALLDEBRID_AGENT')) ?? 'streamflex'
+        return json({ items, debrid: key ? { key, agent } : null, room: true, stats: st })
+      }
+      case 'preview': {
+        const id = String(body.id ?? '')
+        const format = body.format === 'webp' ? 'webp' : 'gif'
+        if (!UUID.test(id) || typeof body.image !== 'string') return json({ error: 'invalid' }, 400)
+        let bytes: Uint8Array
+        try {
+          bytes = b64ToBytes(body.image)
+        } catch {
+          return json({ error: 'invalid_image' }, 400)
+        }
+        if (bytes.length > PREVIEW_MAX_BYTES || !(format === 'gif' ? isGif(bytes) : isWebp(bytes))) return json({ error: 'invalid_image' }, 400)
+        const path = `${id.toLowerCase()}.${format}`
+        const up = await db.storage.from('previews').upload(path, bytes, { contentType: `image/${format}`, upsert: true, cacheControl: '31536000' })
+        if (up.error) return json({ error: 'storage_error', message: up.error.message }, 500)
+        if (storage) storage.mb += bytes.length / 1e6 // le plafond suit sans attendre le prochain comptage
+        const { data, error } = await db.rpc('media_worker_preview', { p_title: id, p_path: path })
+        if (error) return json({ error: 'db_error', message: error.message }, 500)
+        return json({ ok: true, applied: data === true })
+      }
+      case 'preview_report': {
+        const items = Array.isArray(body.items) ? body.items.slice(0, 100) : []
+        if (!items.length) return json({ ok: true })
+        const { data, error } = await db.rpc('media_worker_preview_report', { p_items: items })
+        if (error) return json({ error: 'db_error', message: error.message }, 500)
+        return json({ ok: true, ...(data as object) })
       }
       default:
         return json({ error: 'unknown_action' }, 400)

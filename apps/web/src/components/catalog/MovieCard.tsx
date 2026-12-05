@@ -13,7 +13,7 @@ import { ModelName } from '@/components/catalog/ModelName'
 import { HoverPreview } from '@/components/catalog/HoverPreview'
 import { PlaylistMenu } from '@/components/catalog/PlaylistMenu'
 import { CardSelectButton } from '@/components/catalog/VideoSelection'
-import { formatDuration, useCoverPos, useModelInfo, useTitleLength } from '@/lib/model-names'
+import { formatDuration, useModelInfo, useTitleLength } from '@/lib/model-names'
 import { EmojiView } from '@/lib/emoji-media'
 import { durationCss, pin, ratioCss, useSiteSettings } from '@/lib/site-settings'
 import { CSS_FIT } from '@/components/catalog/HoverPreview'
@@ -48,7 +48,6 @@ export function MovieCard({ title, variant = 'poster', progress, watch, favorite
   }
   const isMovie = title.type === 'movie'
   const length = useTitleLength(title.id, title.runtime_minutes)
-  const coverPos = useCoverPos(title.id)
   const { cards, preview } = useSiteSettings()
   const modelInfo = useModelInfo(title.id)
   // emoji du bouton « page du modèle » : celui du modèle, sinon celui de son nom, sinon l'emoji par défaut (Apparence)
@@ -60,7 +59,7 @@ export function MovieCard({ title, variant = 'poster', progress, watch, favorite
   const content = (
     <>
       {/* jaquette par défaut : image prise par le travailleur autonome (même cadrage que l'aperçu), sinon fond noir uni ;
-          l'aperçu de la vidéo la remplace dès qu'il est prêt */}
+          au survol, l'aperçu animé stocké (GIF) la recouvre */}
       {src && isStillCover(src) ? (
         <img
           src={src}
@@ -85,7 +84,7 @@ export function MovieCard({ title, variant = 'poster', progress, watch, favorite
       )}
 
       <ModelName titleId={title.id} />
-      {isMovie && <HoverPreview title={title} active={hovered} coverPos={coverPos} />}
+      {isMovie && <HoverPreview title={title} active={hovered} />}
 
       <div className="absolute inset-0 z-[3] flex flex-col justify-end bg-gradient-to-t from-black/90 via-black/20 to-transparent p-3 opacity-0 transition-opacity duration-300 group-focus-within/card:opacity-100 group-hover/card:opacity-100">
         <div className="flex items-center gap-2">

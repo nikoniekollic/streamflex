@@ -1,11 +1,16 @@
-"""StreamFlex : travailleur autonome (durées réelles + images de jaquettes).
+"""StreamFlex : travailleur autonome (durées réelles + images de jaquettes + aperçus animés).
 
 Tourne en arrière-plan sur le PC de l'admin (connexion de particulier : Alldebrid et 1fichier refusent les serveurs).
 Boucle : demande un lot de vidéos au site (fonction media-worker), débride chaque lien avec Alldebrid, lit la durée
-(ffprobe), prend une image au moment de la jaquette (ffmpeg, WebP ~8 Ko) et renvoie le tout. Rien à faire : pause 10 min.
+(ffprobe), prend une image au moment de la jaquette (ffmpeg, WebP ~8 Ko) et renvoie le tout.
+Quand il n'y a plus de durées ni d'images à faire, il fabrique les APERÇUS ANIMÉS manquants (GIF muet de ~3 s : 4 extraits
+de 0,8 s pris à 15 %, 38 %, 62 % et 85 % de la vidéo), une seule fois par vidéo : le site les affiche au survol des jaquettes
+sans plus jamais débrider de lien pour ça. Rien à faire : pause 10 min.
 Un fichier que le débrideur dit supprimé est signalé ; la surveillance 1fichier le vérifie et le retire du site.
 
-Réglages : worker.env à côté de ce fichier (SUPABASE_URL, WORKER_SECRET, PARALLEL facultatif).
+Réglages : worker.env à côté de ce fichier (SUPABASE_URL, WORKER_SECRET, PARALLEL facultatif,
+           PREVIEW_FORMAT=gif|webp facultatif : gif par défaut ; webp = WebP animé, 3 à 4 fois plus léger).
+Mesure   : py media_worker.py --sample 5  → fabrique 5 aperçus (GIF et WebP) dans le dossier sample/, sans rien envoyer.
 Journal  : worker.log à côté de ce fichier.
 Lancement automatique à l'ouverture de session : setup_worker.ps1.
 Bibliothèque standard seulement (aucun pip install) ; ffmpeg et ffprobe doivent être installés.
@@ -34,6 +39,10 @@ IDLE_SLEEP_S = 600  # rien à traiter : on revient dans 10 min
 ERROR_SLEEP_S = 60
 BATCH = 12
 STILL_MAX_BYTES = 60_000
+PREVIEW_MAX_BYTES = 1_500_000  # limite du bucket « previews » (un aperçu plus gros est refait en plus petit, puis abandonné)
+PREVIEW_POINTS = (0.15, 0.38, 0.62, 0.85)  # extraits pris à ces fractions de la durée
+PREVIEW_CLIP_S = 0.8
+PREVIEW_FPS = 8
 # fichier supprimé (LINK_TEMPORARY_UNAVAILABLE = hébergeur momentanément indisponible : pas une suppression)
 GONE = ("LINK_DOWN", "LINK_NOT_FOUND", "LINK_ERROR", "DELAYED_FAILED")
 BUSY = ("LINK_HOST_UNAVAILABLE", "LINK_HOST_FULL", "LINK_HOST_LIMIT_REACHED", "LINK_TOO_MANY_DOWNLOADS", "RATE_LIMIT", "DELAYED_TIMEOUT")
@@ -60,7 +69,7 @@ def load_env() -> dict[str, str]:
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
                 env[k.strip()] = v.strip().strip('"')
-    for k in ("SUPABASE_URL", "WORKER_SECRET", "PARALLEL", "FFMPEG_DIR"):
+    for k in ("SUPABASE_URL", "WORKER_SECRET", "PARALLEL", "FFMPEG_DIR", "PREVIEW_FORMAT"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     return env
@@ -83,6 +92,7 @@ class Worker:
         self.ffmpeg = str(Path(ffdir) / "ffmpeg.exe") if ffdir else shutil.which("ffmpeg")
         self.ffprobe = str(Path(ffdir) / "ffprobe.exe") if ffdir else shutil.which("ffprobe")
         self.busy_until = 0.0
+        self.preview_format = "webp" if (env.get("PREVIEW_FORMAT") or "").lower() == "webp" else "gif"
 
     # ───────── site
     def call(self, action: str, **payload) -> dict:
@@ -158,6 +168,40 @@ class Worker:
                 return None
         return None
 
+    def preview(self, url: str, dur: float, fmt: str = "gif") -> bytes | None:
+        """Aperçu animé muet : 4 extraits de 0,8 s (8 images/s) mis bout à bout, en boucle. Taille d'une jaquette."""
+        # (largeur, couleurs) : 2e essai plus petit si le premier dépasse la limite
+        for width, colors, quality in ((320, 128, 45), (240, 64, 30)):
+            scale = f"scale='if(gte(iw,ih),min({width},iw),-2)':'if(gte(iw,ih),-2,min({width * 3 // 2},ih))':flags=bilinear"
+            args = [self.ffmpeg, "-v", "error"]
+            for f in PREVIEW_POINTS:
+                at = max(0.0, min(dur * f, dur - PREVIEW_CLIP_S - 0.5))
+                # -ss avant -i : saut direct dans le fichier distant (seuls quelques Mo sont lus par extrait)
+                args += ["-rw_timeout", "20000000", "-ss", f"{at:.2f}", "-t", f"{PREVIEW_CLIP_S}", "-i", url]
+            n = len(PREVIEW_POINTS)
+            chains = ";".join(f"[{i}:v]fps={PREVIEW_FPS},{scale},setsar=1[v{i}]" for i in range(n))
+            joined = "".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0"
+            if fmt == "gif":
+                graph = (f"{chains};{joined},split[a][b];[a]palettegen=max_colors={colors}:stats_mode=diff[p];"
+                         f"[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle")
+                args += ["-filter_complex", graph, "-an", "-loop", "0", "-f", "gif", "pipe:1"]
+            else:
+                args += ["-filter_complex", f"{chains};{joined}", "-an", "-c:v", "libwebp_anim", "-quality", str(quality),
+                         "-compression_level", "4", "-loop", "0", "-f", "webp", "pipe:1"]
+            try:
+                r = subprocess.run(args, capture_output=True, timeout=240, creationflags=NO_WINDOW)
+            except subprocess.TimeoutExpired:
+                log.debug("ffmpeg : aperçu trop long à fabriquer")
+                return None
+            img = r.stdout
+            if r.returncode != 0:
+                log.debug("ffmpeg : %s", r.stderr[-300:].decode(errors="replace"))
+                return None
+            ok = img[:6] in (b"GIF89a", b"GIF87a") if fmt == "gif" else img[:4] == b"RIFF" and img[8:12] == b"WEBP"
+            if ok and len(img) <= PREVIEW_MAX_BYTES:
+                return img
+        return None
+
     # ───────── une vidéo
     def process(self, it: dict, d: dict) -> dict | None:
         tid = it["title_id"]
@@ -199,14 +243,108 @@ class Worker:
             out["failed"] = True
         return out
 
+    def process_preview(self, it: dict, d: dict) -> dict | None:
+        """Aperçu animé d'une vidéo : débridage, fabrication, envoi. Résultat pour « preview_report »."""
+        tid = it["title_id"]
+        if time.time() < self.busy_until:
+            return None  # saturé : la réservation expire, la vidéo reviendra plus tard
+        try:
+            link = self.unlock(it["file_id"], d)
+        except Gone as e:
+            log.info("%s : fichier supprimé (%s)", tid, e)
+            return {"id": tid, "dead": True}
+        except Busy as e:
+            self.busy_until = time.time() + 120
+            log.warning("Alldebrid saturé (%s) : pause 2 min", e)
+            return None
+        except Exception as e:  # noqa: BLE001
+            log.warning("%s : débridage impossible (%s)", tid, e)
+            return {"id": tid, "failed": True}
+        out: dict = {"id": tid}
+        dur = it.get("duration_s") or self.probe(link)
+        if dur and not it.get("duration_s"):
+            out["duration"] = round(dur)
+        if not dur or dur < 6:
+            out["failed"] = True
+            return out
+        img = self.preview(link, float(dur), self.preview_format)
+        if not img:
+            out["failed"] = True
+            return out
+        try:
+            self.call("preview", id=tid, format=self.preview_format, image=base64.b64encode(img).decode())
+            out["bytes"] = len(img)
+        except Exception as e:  # noqa: BLE001
+            log.warning("%s : envoi de l'aperçu impossible (%s)", tid, e)
+            out["failed"] = True
+        return out
+
+    def run_previews(self) -> bool:
+        """Un lot d'aperçus animés manquants. Faux s'il n'y a rien à faire (ou plus de place)."""
+        r = self.call("claim_previews", n=BATCH)
+        items, d = r.get("items") or [], r.get("debrid")
+        st = r.get("stats") or {}
+        if not items:
+            if not r.get("room", True):
+                log.info("Stockage plein (%s Mo / %s Mo) : plus d'aperçus fabriqués.", st.get("storage_mb"), st.get("storage_max_mb"))
+            return False
+        if not d:
+            log.error("Clé Alldebrid non configurée sur le site.")
+            return False
+        t0 = time.time()
+        with ThreadPoolExecutor(self.parallel) as ex:
+            results = [x for x in ex.map(lambda it: self.process_preview(it, d), items) if x]
+        if results:
+            self.call("preview_report", items=[{k: v for k, v in x.items() if k != "bytes"} for x in results])
+        made = [x["bytes"] for x in results if x.get("bytes")]
+        log.info("Aperçus : %s/%s fabriqué(s) en %.0f s (moyenne %s Ko), %s fichier(s) supprimé(s). Restant ~%s, stockage %s Mo.",
+                 len(made), len(items), time.time() - t0, round(sum(made) / len(made) / 1000) if made else "-",
+                 sum(1 for x in results if x.get("dead")), st.get("no_preview"), st.get("storage_mb"))
+        if time.time() < self.busy_until:
+            time.sleep(max(0, self.busy_until - time.time()))
+        return True
+
+    def sample(self, n: int) -> None:
+        """Mesure : n aperçus GIF et WebP dans sample/, sans rien envoyer ni marquer (réservation de 20 min seulement)."""
+        out_dir = HERE / "sample"
+        out_dir.mkdir(exist_ok=True)
+        r = self.call("claim_previews", n=n)
+        items, d = r.get("items") or [], r.get("debrid")
+        if not items or not d:
+            print("Rien à mesurer (aucune vidéo distribuée ou clé Alldebrid absente).")
+            return
+        sizes: dict[str, list[int]] = {"gif": [], "webp": []}
+        for it in items:
+            try:
+                link = self.unlock(it["file_id"], d)
+            except Exception as e:  # noqa: BLE001
+                print(f"{it['title_id']} : débridage impossible ({e})")
+                continue
+            dur = it.get("duration_s") or self.probe(link)
+            if not dur:
+                continue
+            for fmt in ("gif", "webp"):
+                t0 = time.time()
+                img = self.preview(link, float(dur), fmt)
+                if img:
+                    (out_dir / f"{it['title_id']}.{fmt}").write_bytes(img)
+                    sizes[fmt].append(len(img))
+                print(f"{it['title_id']} {fmt}: {len(img) // 1000 if img else '-'} Ko en {time.time() - t0:.1f} s")
+        for fmt, v in sizes.items():
+            if v:
+                print(f"{fmt}: moyenne {sum(v) / len(v) / 1000:.0f} Ko, min {min(v) // 1000}, max {max(v) // 1000} ({len(v)} aperçus)")
+
     def run(self) -> None:
-        log.info("Démarrage : %s vidéo(s) en parallèle", self.parallel)
+        log.info("Démarrage : %s vidéo(s) en parallèle, aperçus en %s", self.parallel, self.preview_format.upper())
         done = 0
         while True:
             try:
                 r = self.call("claim", n=BATCH)
                 items, d = r.get("items") or [], r.get("debrid")
                 if not items:
+                    # durées et images à jour : on avance les aperçus animés (remplissage du catalogue, puis nouveautés)
+                    if self.run_previews():
+                        continue
                     st = r.get("stats") or {}
                     log.info("Rien à faire (sans durée : %s, sans image : %s, images : %s Mo). Pause %s min.",
                              st.get("no_duration"), st.get("no_still"), st.get("stills_mb"), IDLE_SLEEP_S // 60)
@@ -235,6 +373,12 @@ class Worker:
 
 def main() -> int:
     setup_log()
+    if len(sys.argv) >= 3 and sys.argv[1] == "--sample":
+        env = load_env()
+        w = Worker(env)
+        log.addHandler(logging.StreamHandler(sys.stdout))
+        w.sample(max(1, min(20, int(sys.argv[2]))))
+        return 0
     # une seule instance à la fois (lancement automatique + lancement à la main)
     lock = socket.socket()
     try:

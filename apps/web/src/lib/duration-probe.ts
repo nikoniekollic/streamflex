@@ -2,17 +2,13 @@ import { useSyncExternalStore } from 'react'
 import type { TypedSupabaseClient } from '@/lib/supabase'
 import { resolveMany } from '@/lib/preview'
 import { hasExactLength, setExactLength } from '@/lib/model-names'
-import { previewDemand, subscribePreviewDemand } from '@/lib/video-pool'
 
 // Lecture des durées RÉELLES (métadonnées de la vidéo, quelques Ko) dans le navigateur.
 // L'hébergeur refuse les serveurs (HTTP 503) : c'est le navigateur des visiteurs qui lit, une seule fois par vidéo pour tout le site
 // (la durée est enregistrée dans la base). Sans elle, le tri « plus longues » se fiait à une estimation d'après la taille du fichier.
 //  • page d'un modèle : toutes ses vidéos sans durée sont lues, puis le tri est recalculé ;
 //  • jaquettes affichées ailleurs : lues au passage (priorité basse, le survol et le lecteur passent devant).
-// Les aperçus des jaquettes passent TOUJOURS devant : tant qu'ils chargent, les lectures de durées se réduisent au minimum
-// (une seule sur la page d'un modèle, aucune ailleurs) et rendent leur connexion dès qu'un aperçu attend une place ;
-// elles reprennent à plein régime dès que les jaquettes à l'écran sont prêtes. Une jaquette qui charge son aperçu donne
-// d'ailleurs sa durée au passage : elle n'est pas lue une deuxième fois.
+// (Les aperçus des jaquettes sont désormais des GIF stockés : ils ne prennent plus de connexion à l'hébergeur.)
 const CHUNK = 24 // liens résolus en un seul appel serveur
 // vidéos lues en même temps (l'hébergeur n'en sert qu'une dizaine à la fois) : page d'un modèle / jaquettes vues au passage
 const PARALLEL_URGENT = 8
@@ -185,53 +181,35 @@ async function pump() {
   }
 }
 
-/** Lectures de durée permises en ce moment : ce que les aperçus laissent libre. */
-function budget(isUrgent: boolean): number {
-  const base = isUrgent ? PARALLEL_URGENT : PARALLEL_BACKGROUND
-  const { loading, waiting } = previewDemand()
-  const used = loading + waiting
-  return used === 0 ? base : Math.max(isUrgent ? 1 : 0, base - used)
-}
+/** Lectures de durée permises en même temps. */
+const budget = (isUrgent: boolean): number => (isUrgent ? PARALLEL_URGENT : PARALLEL_BACKGROUND)
 
-/** Lit un lot de durées en s'adaptant en continu à la demande des aperçus. */
+/** Lit un lot de durées (le lecteur ouvert les suspend). */
 function runChunk(items: { id: string; url: string | null }[], isUrgent: boolean): Promise<void> {
   return new Promise((done) => {
     let next = 0
     const flying: string[] = [] // plus récentes à la fin
-    const yielding = new Set<string>()
     let finished = false
-    const off = subscribePreviewDemand(() => launch())
     const offHold = () => launch()
     holdListeners.add(offHold)
     function launch() {
       if (finished) return
       if (isHeld()) while (next < items.length) requeue(items[next++].id, isUrgent) // lecteur ouvert : on n'ouvre plus rien
       const cap = budget(isUrgent)
-      // un aperçu attend une place : les lectures en trop rendent leur connexion (relues plus tard)
-      if (previewDemand().waiting > 0) {
-        for (const id of flying.slice().reverse()) {
-          if (flying.length - yielding.size <= cap) break
-          if (yielding.has(id)) continue
-          yielding.add(id)
-          running.get(id)?.()
-        }
-      }
       while (next < items.length && flying.length < cap) {
         const x = items[next++]
         flying.push(x.id)
         void probeOne(x, isUrgent).finally(() => {
           flying.splice(flying.indexOf(x.id), 1)
-          yielding.delete(x.id)
           launch()
         })
       }
       if (next >= items.length && flying.length === 0) {
         finished = true
-        off()
         holdListeners.delete(offHold)
         done()
       }
-      // sinon : attente d'un changement de la demande des aperçus (ou de la fin d'une lecture)
+      // sinon : attente de la fin d'une lecture
     }
     launch()
   })
@@ -240,7 +218,7 @@ function runChunk(items: { id: string; url: string | null }[], isUrgent: boolean
 async function probeOne(x: { id: string; url: string | null }, isUrgent: boolean): Promise<void> {
   if (isHeld()) return requeue(x.id, isUrgent)
   if (hasExactLength(x.id)) {
-    // durée donnée entre-temps par l'aperçu de la jaquette
+    // durée connue entre-temps (base, autre lecture)
     tried.add(x.id)
     queued.delete(x.id)
     notify()

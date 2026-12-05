@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from 'react'
-import { setOverlayOpen } from '@/lib/preview'
 import { holdDurations } from '@/lib/duration-probe'
 
 // Lecteur en premier plan : s'ouvre PAR-DESSUS la page courante (qui reste en place, position comprise) ;
@@ -13,7 +12,6 @@ let releaseDurations: (() => void) | null = null
 
 function set(next: OverlayState) {
   state = next
-  setOverlayOpen(next.open)
   // lecteur ouvert : plus aucune lecture de durée en parallèle (la vidéo regardée garde toute la bande passante)
   if (next.open) releaseDurations ??= holdDurations()
   else {

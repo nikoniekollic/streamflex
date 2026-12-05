@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
-import { setModelColorIndex } from '@/lib/cover'
+import { previewUrlFor, setModelColorIndex } from '@/lib/cover'
 
 // Nom du modèle de chaque jaquette : les requêtes du catalogue ne renvoient pas model_id,
 // on le récupère par lots (1 requête pour ~150 cartes) + la table des modèles chargée une seule fois.
@@ -27,6 +27,8 @@ export function setExactLength(id: string, seconds: number) {
 export const hasExactLength = (id: string) => lengthOfTitle.get(id)?.exact === true
 /** moment (fraction de la durée) de l'image de la jaquette, null = au hasard */
 const coverOfTitle = new Map<string, number | null>()
+/** aperçu animé stocké (bucket « previews ») : null = pas encore fabriqué par le travailleur autonome */
+const previewOfTitle = new Map<string, string | null>()
 const listeners = new Set<() => void>()
 let version = 0
 let modelsPromise: Promise<Map<string, string>> | null = null
@@ -67,12 +69,13 @@ async function flush() {
   const models = await loadModels()
   for (let i = 0; i < ids.length; i += 150) {
     const chunk = ids.slice(i, i + 150)
-    const { data, error } = await (supabase as unknown as SupabaseClient).from('titles').select('id, type, model_id, runtime_minutes, duration_s, cover_pos').in('id', chunk)
+    const { data, error } = await (supabase as unknown as SupabaseClient).from('titles').select('id, type, model_id, runtime_minutes, duration_s, cover_pos, preview_path').in('id', chunk)
     if (error) {
       for (const id of chunk) coverOfTitle.set(id, null) // ne bloque pas les aperçus : moment au hasard
+      for (const id of chunk) previewOfTitle.set(id, null)
       continue
     }
-    type Row = { id: string; type: string | null; model_id: string | null; runtime_minutes: number | null; duration_s: number | null; cover_pos: number | null }
+    type Row = { id: string; type: string | null; model_id: string | null; runtime_minutes: number | null; duration_s: number | null; cover_pos: number | null; preview_path: string | null }
     const found = new Map(((data ?? []) as Row[]).map((r) => [r.id, r]))
     const unknown: string[] = []
     for (const id of chunk) {
@@ -87,6 +90,7 @@ async function flush() {
       else lengthOfTitle.set(id, null)
       if (r && !r.duration_s && r.type === 'movie' && !lengthOfTitle.get(id)?.exact) unknown.push(id)
       coverOfTitle.set(id, r?.cover_pos ?? null)
+      previewOfTitle.set(id, r?.preview_path ?? null)
     }
     if (unknown.length) unknownLength?.(unknown)
   }
@@ -100,6 +104,7 @@ function request(id: string) {
     modelIdOfTitle.set(id, null)
     lengthOfTitle.set(id, null)
     coverOfTitle.set(id, null)
+    previewOfTitle.set(id, null)
     return
   }
   queue.add(id)
@@ -154,6 +159,18 @@ export function useCoverPos(titleId: string): number | null | undefined {
   useSyncExternalStore(subscribe, () => version)
   useEffect(() => request(titleId), [titleId])
   return coverOfTitle.has(titleId) ? coverOfTitle.get(titleId) : undefined
+}
+
+/**
+ * Aperçu animé du titre (GIF / WebP fabriqué une fois par le travailleur autonome), chargé par lots avec le nom du modèle :
+ * aucun appel d'API propre aux aperçus. undefined = pas encore chargé ; null = pas (encore) d'aperçu pour cette vidéo.
+ */
+export function usePreviewUrl(titleId: string): string | null | undefined {
+  useSyncExternalStore(subscribe, () => version)
+  useEffect(() => request(titleId), [titleId])
+  if (!previewOfTitle.has(titleId)) return undefined
+  const path = previewOfTitle.get(titleId)
+  return path ? previewUrlFor(path) : null
 }
 
 export type ModelInfo = { id: string; name: string; emoji: string | null }

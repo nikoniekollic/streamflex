@@ -5,11 +5,8 @@ import { ChevronLeft, ChevronRight, Info, Pause, Play } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { FavoriteButton } from '@/components/catalog/FavoriteButton'
-import { useActiveProfile } from '@/components/profile/ActiveProfileContext'
-import { supabase } from '@/lib/supabase'
-import { getPreviewUrl, peekPreviewUrl, type Wanted } from '@/lib/preview'
-import { CSS_POS, ratioCss, useSiteSettings } from '@/lib/site-settings'
-import { CSS_FIT, hoverFit } from '@/components/catalog/HoverPreview'
+import { ratioCss, useSiteSettings } from '@/lib/site-settings'
+import { PreviewGif, hoverFit } from '@/components/catalog/HoverPreview'
 import { coverStyle } from '@/lib/cover'
 import { stripModelMark, isModelCover } from '@/lib/cover'
 import type { CatalogTitle } from '@/lib/catalog'
@@ -23,80 +20,12 @@ const imageOf = (t: CatalogTitle) => {
   return src ? (isModelCover(src) ? stripModelMark(src) : src) : null
 }
 
-/** Extrait vidéo muet derrière la slide active (écrans larges, mouvement autorisé) — via le même circuit espacé que l'aperçu au survol. */
-function SlideVideo({ titleId, active, paused }: { titleId: string; active: boolean; paused: boolean }) {
-  const { activeProfile } = useActiveProfile()
+/** Aperçu animé stocké (GIF) derrière la slide active (écrans larges, mouvement autorisé) : aucun appel d'API. */
+function SlideVideo({ titleId, active }: { titleId: string; active: boolean }) {
   const { preview: cfg } = useSiteSettings()
-  const [src, setSrc] = useState<string | null>(null)
-  const [playing, setPlaying] = useState(false)
-  const ref = useRef<HTMLVideoElement>(null)
-  const start = useRef(0)
-  const profileId = activeProfile?.id
-
-  useEffect(() => {
-    const ok = cfg.bannerVideo && window.matchMedia('(min-width: 768px)').matches && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (!active || !profileId || !ok) {
-      setSrc(null)
-      setPlaying(false)
-      return
-    }
-    const wanted: Wanted = { cancelled: false }
-    const cached = peekPreviewUrl(titleId)
-    if (cached) setSrc(cached)
-    const t = cached
-      ? undefined
-      : setTimeout(() => {
-          void getPreviewUrl(supabase, profileId, titleId, wanted).then((url) => {
-            if (!wanted.cancelled && url) setSrc(url)
-          })
-        }, 200)
-    return () => {
-      wanted.cancelled = true
-      clearTimeout(t)
-      setSrc(null)
-      setPlaying(false)
-    }
-  }, [active, profileId, titleId, cfg.bannerVideo])
-
-  useEffect(() => {
-    const v = ref.current
-    if (!v) return
-    if (paused) v.pause()
-    else if (v.readyState >= 3) void v.play().catch(() => undefined)
-  }, [paused, src])
-
-  if (!src) return null
-  return (
-    <video
-      ref={ref}
-      src={src}
-      muted
-      playsInline
-      preload="auto"
-      aria-hidden
-      onLoadedMetadata={(e) => {
-        const v = e.currentTarget
-        const d = v.duration
-        if (Number.isFinite(d) && d > cfg.bannerClip * 2) {
-          start.current = Math.min(d * (0.1 + Math.random() * 0.6), d - cfg.bannerClip - 1)
-          v.currentTime = start.current
-        }
-      }}
-      onTimeUpdate={(e) => {
-        const v = e.currentTarget
-        if (v.currentTime >= start.current + cfg.bannerClip) v.currentTime = start.current
-      }}
-      onEnded={(e) => {
-        e.currentTarget.currentTime = start.current
-        void e.currentTarget.play().catch(() => undefined)
-      }}
-      onCanPlay={(e) => void e.currentTarget.play().catch(() => undefined)}
-      onPlaying={() => setPlaying(true)}
-      onError={() => setSrc(null)}
-      style={{ objectFit: CSS_FIT[hoverFit(cfg.bannerFit)], objectPosition: CSS_POS[cfg.bannerPos] }}
-      className={cn('absolute inset-0 size-full transition-opacity duration-700', playing ? 'opacity-100' : 'opacity-0')}
-    />
-  )
+  const [wide, setWide] = useState(false)
+  useEffect(() => setWide(window.matchMedia('(min-width: 768px)').matches && !window.matchMedia('(prefers-reduced-motion: reduce)').matches), [])
+  return <PreviewGif titleId={titleId} active={active && cfg.bannerVideo && wide} fit={hoverFit(cfg.bannerFit)} position={cfg.bannerPos} className="transition-opacity duration-700" />
 }
 
 /** Bloc des nouveautés : slides en fondu, défilement automatique, points de progression, pause / lecture. */
@@ -161,7 +90,7 @@ export function HeroCarousel({ titles }: { titles: CatalogTitle[] }) {
             ) : (
               <div className="absolute inset-0" style={{ backgroundImage: `linear-gradient(${s.angle}deg, ${s.from}, ${s.to})` }} />
             )}
-            {t.type === 'movie' && <SlideVideo titleId={t.id} active={active} paused={!running} />}
+            {t.type === 'movie' && <SlideVideo titleId={t.id} active={active} />}
             <div aria-hidden className="absolute inset-0 bg-gradient-to-r from-black/85 via-black/35 to-transparent" />
             <div aria-hidden className="absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-black/80 to-transparent" />
 

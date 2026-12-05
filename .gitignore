@@ -59,3 +59,6 @@ alist-data/
 
 # Travailleur autonome (PC de l admin)
 pipelines/worker/worker.log*
+
+# échantillons d aperçus du travailleur (py media_worker.py --sample N)
+pipelines/worker/sample/
