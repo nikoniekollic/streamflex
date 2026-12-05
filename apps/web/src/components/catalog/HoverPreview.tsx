@@ -11,8 +11,8 @@ export const CSS_FIT: Record<CardFit, 'cover' | 'contain' | 'fill'> = { cover: '
 /** Réglage « ajustement » de l'admin → mode CSS (adapté = vidéo entière, remplir = rogne, étirer = déforme) */
 export const hoverFit = (f: Fit): CardFit => (f === 'auto' ? 'contain' : f === 'cover' ? 'cover' : 'stretch')
 
-// Aperçus animés : un WebP animé (ou GIF) muet de ~3 s par vidéo, fabriqué UNE fois par le travailleur autonome et stocké
-// (bucket « previews », titles.preview_path). Son adresse arrive avec le nom du modèle et la durée (lib/model-names) :
+// Aperçus animés : un WebP animé (ou GIF) muet de ~2,4 s par vidéo, fabriqué UNE fois par le travailleur autonome et stocké
+// sur Cloudflare R2 (adresse publique dans titles.preview_path). Son adresse arrive avec le nom du modèle et la durée (lib/model-names) :
 // aucun appel d'API, aucun débridage, aucun cache local. L'image n'est téléchargée qu'au survol (puis gardée par le navigateur).
 
 /** Aperçu animé d'une vidéo, posé par-dessus la jaquette tant que `active` est vrai. Rien si la vidéo n'en a pas encore. */

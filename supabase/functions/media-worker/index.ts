@@ -5,19 +5,54 @@
 //  • claim  : lot de vidéos à traiter (durée inconnue / pas d'image de jaquette) + clé Alldebrid pour les débrider ;
 //  • report : durées lues, fichiers supprimés (vérifiés ensuite par la surveillance 1fichier), échecs (réessayés plus tard) ;
 //  • still  : image de jaquette (WebP, 60 Ko au plus) → bucket « stills », devient la jaquette par défaut du film ;
-//  • claim_previews / preview / preview_report : aperçus animés (WebP animé muet de ~3 s ; GIF en option) fabriqués une fois par vidéo
-//    → bucket « previews » (<id>.gif|webp) + titles.preview_path ; affichés au survol des jaquettes sans aucun appel d'API.
+//  • claim_previews / preview / preview_report : aperçus animés (WebP animé muet de ~2,4 s ; GIF en option) fabriqués une fois
+//    par vidéo → Cloudflare R2 (<id>.webp, API S3 signée ici : les clés ne quittent pas Supabase) ; l'adresse publique complète
+//    est enregistrée dans titles.preview_path et affichée au survol des jaquettes sans aucun appel d'API.
+//    Secrets (npx supabase secrets set) : R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET, R2_PUBLIC_BASE_URL,
+//    PREVIEWS_MAX_MB facultatif (9000 par défaut : sous les 10 Go gratuits de R2).
 import { json } from '../_shared/cors.ts'
 import { adminClient } from '../_shared/admin-client.ts'
 import { getSecret } from '../_shared/secrets.ts'
 import { background } from '../_shared/background.ts'
+import { AwsClient } from 'npm:aws4fetch@1.0.20'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const STILLS_MAX_MB = 850 // offre gratuite Supabase : 1 Go de stockage ; au-delà, durées seulement
 const STILL_MAX_BYTES = 60_000
-const PREVIEW_MAX_BYTES = 1_572_864 // = limite du bucket « previews »
-// plafond de tout ce que fabrique le travailleur (images + aperçus) ; offre gratuite : 1 Go. Réglable : secret STORAGE_MAX_MB
-const STORAGE_MAX_MB_DEFAULT = 900
+const PREVIEW_MAX_BYTES = 1_572_864
+const PREVIEWS_MAX_MB_DEFAULT = 9000 // R2 : 10 Go gratuits ; ~78 Ko × 99 800 vidéos ≈ 7,8 Go
+
+// ───────── Cloudflare R2 (API compatible S3)
+type R2 = { client: AwsClient; endpoint: string; publicBase: string }
+let r2: R2 | null | undefined
+function r2Config(): R2 | null {
+  if (r2 !== undefined) return r2
+  const account = Deno.env.get('R2_ACCOUNT_ID')
+  const accessKeyId = Deno.env.get('R2_ACCESS_KEY_ID')
+  const secretAccessKey = Deno.env.get('R2_SECRET_ACCESS_KEY')
+  const bucket = Deno.env.get('R2_BUCKET')
+  const publicBase = (Deno.env.get('R2_PUBLIC_BASE_URL') ?? '').replace(/\/+$/, '')
+  if (!account || !accessKeyId || !secretAccessKey || !bucket || !/^https:\/\/[a-z0-9.-]+(\/[a-z0-9._~-]+)*$/i.test(publicBase)) {
+    r2 = null
+    return r2
+  }
+  r2 = {
+    client: new AwsClient({ accessKeyId, secretAccessKey, service: 's3', region: 'auto' }),
+    endpoint: `https://${account}.r2.cloudflarestorage.com/${encodeURIComponent(bucket)}`,
+    publicBase,
+  }
+  return r2
+}
+
+// Espace occupé par les aperçus dans R2 (somme des tailles enregistrées en base)
+let previewsSize: { at: number; mb: number } | null = null
+async function previewsMb(): Promise<number> {
+  if (previewsSize && Date.now() - previewsSize.at < STORAGE_TTL_MS) return previewsSize.mb
+  const { data, error } = await adminClient().rpc('media_worker_previews_mb')
+  if (error) return previewsSize?.mb ?? 0
+  previewsSize = { at: Date.now(), mb: Number(data ?? 0) }
+  return previewsSize.mb
+}
 const STORAGE_TTL_MS = 2 * 60_000
 const STATS_TTL_MS = 10 * 60_000
 
@@ -138,10 +173,11 @@ Deno.serve(async (req) => {
         return json({ ok: true, applied: data === true })
       }
       case 'claim_previews': {
-        const mb = await storageMb()
-        const max = Number(await getSecret('STORAGE_MAX_MB')) || STORAGE_MAX_MB_DEFAULT
+        const mb = await previewsMb()
+        const max = Number(Deno.env.get('PREVIEWS_MAX_MB')) || PREVIEWS_MAX_MB_DEFAULT
         refreshPreviewStats()
         const st = { ...pstats.data, storage_mb: mb, storage_max_mb: max }
+        if (!r2Config()) return json({ items: [], debrid: null, room: true, configured: false, stats: st })
         if (mb >= max) return json({ items: [], debrid: null, room: false, stats: st })
         const n = Math.min(50, Math.max(1, Number(body.n) || 12))
         const { data, error } = await db.rpc('media_worker_claim_previews', { p_n: n })
@@ -162,11 +198,17 @@ Deno.serve(async (req) => {
           return json({ error: 'invalid_image' }, 400)
         }
         if (bytes.length > PREVIEW_MAX_BYTES || !(format === 'gif' ? isGif(bytes) : isWebp(bytes))) return json({ error: 'invalid_image' }, 400)
-        const path = `${id.toLowerCase()}.${format}`
-        const up = await db.storage.from('previews').upload(path, bytes, { contentType: `image/${format}`, upsert: true, cacheControl: '31536000' })
-        if (up.error) return json({ error: 'storage_error', message: up.error.message }, 500)
-        if (storage) storage.mb += bytes.length / 1e6 // le plafond suit sans attendre le prochain comptage
-        const { data, error } = await db.rpc('media_worker_preview', { p_title: id, p_path: path })
+        const cfg = r2Config()
+        if (!cfg) return json({ error: 'r2_not_configured' }, 503)
+        const key = `${id.toLowerCase()}.${format}`
+        const put = await cfg.client.fetch(`${cfg.endpoint}/${key}`, {
+          method: 'PUT',
+          body: bytes as Uint8Array<ArrayBuffer>,
+          headers: { 'Content-Type': `image/${format}`, 'Cache-Control': 'public, max-age=31536000, immutable' },
+        })
+        if (!put.ok) return json({ error: 'storage_error', message: `R2 HTTP ${put.status} ${(await put.text()).slice(0, 200)}` }, 502)
+        if (previewsSize) previewsSize.mb += bytes.length / 1e6 // le plafond suit sans attendre le prochain comptage
+        const { data, error } = await db.rpc('media_worker_preview', { p_title: id, p_url: `${cfg.publicBase}/${key}`, p_bytes: bytes.length })
         if (error) return json({ error: 'db_error', message: error.message }, 500)
         return json({ ok: true, applied: data === true })
       }

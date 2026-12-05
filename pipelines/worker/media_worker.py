@@ -3,14 +3,14 @@
 Tourne en arrière-plan sur le PC de l'admin (connexion de particulier : Alldebrid et 1fichier refusent les serveurs).
 Boucle : demande un lot de vidéos au site (fonction media-worker), débride chaque lien avec Alldebrid, lit la durée
 (ffprobe), prend une image au moment de la jaquette (ffmpeg, WebP ~8 Ko) et renvoie le tout.
-Quand il n'y a plus de durées ni d'images à faire, il fabrique les APERÇUS ANIMÉS manquants (WebP animé muet de ~3 s, ~120 Ko : 4 extraits
-de 0,8 s pris à 15 %, 38 %, 62 % et 85 % de la vidéo), une seule fois par vidéo : le site les affiche au survol des jaquettes
-sans plus jamais débrider de lien pour ça. Rien à faire : pause 10 min.
+Quand il n'y a plus de durées ni d'images à faire, il fabrique les APERÇUS ANIMÉS manquants (WebP animé muet de ~2,4 s, ~78 Ko :
+3 extraits de 0,8 s pris à 20 %, 50 % et 80 % de la vidéo), une seule fois par vidéo, stockés sur Cloudflare R2 par le site :
+celui-ci les affiche au survol des jaquettes sans plus jamais débrider de lien pour ça. Rien à faire : pause 10 min.
 Un fichier que le débrideur dit supprimé est signalé ; la surveillance 1fichier le vérifie et le retire du site.
 
 Réglages : worker.env à côté de ce fichier (SUPABASE_URL, WORKER_SECRET, PARALLEL facultatif,
-           PREVIEW_FORMAT=webp|gif facultatif : WebP animé par défaut (~120 Ko) ; gif = ~900 Ko, 7,6 fois plus lourd).
-Mesure   : py media_worker.py --sample 5  → fabrique 5 aperçus (GIF et WebP) dans le dossier sample/, sans rien envoyer.
+           PREVIEW_FORMAT=webp|gif facultatif : WebP animé par défaut (~78 Ko) ; gif = 7 à 8 fois plus lourd).
+Mesure   : py media_worker.py --sample 5  → fabrique 5 aperçus dans le dossier sample/, sans rien envoyer.
 Journal  : worker.log à côté de ce fichier.
 Lancement automatique à l'ouverture de session : setup_worker.ps1.
 Bibliothèque standard seulement (aucun pip install) ; ffmpeg et ffprobe doivent être installés.
@@ -40,7 +40,7 @@ ERROR_SLEEP_S = 60
 BATCH = 12
 STILL_MAX_BYTES = 60_000
 PREVIEW_MAX_BYTES = 1_500_000  # limite du bucket « previews » (un aperçu plus gros est refait en plus petit, puis abandonné)
-PREVIEW_POINTS = (0.15, 0.38, 0.62, 0.85)  # extraits pris à ces fractions de la durée
+PREVIEW_POINTS = (0.2, 0.5, 0.8)  # extraits pris à ces fractions de la durée (3 : le catalogue entier tient dans 9 Go)
 PREVIEW_CLIP_S = 0.8
 PREVIEW_FPS = 8
 # fichier supprimé (LINK_TEMPORARY_UNAVAILABLE = hébergeur momentanément indisponible : pas une suppression)
@@ -141,10 +141,13 @@ class Worker:
 
     # ───────── ffmpeg
     def probe(self, url: str) -> float | None:
-        r = subprocess.run(
-            [self.ffprobe, "-v", "error", "-rw_timeout", "20000000", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", url],
-            capture_output=True, timeout=90, creationflags=NO_WINDOW,
-        )
+        try:
+            r = subprocess.run(
+                [self.ffprobe, "-v", "error", "-rw_timeout", "20000000", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", url],
+                capture_output=True, timeout=90, creationflags=NO_WINDOW,
+            )
+        except subprocess.TimeoutExpired:
+            return None  # hébergeur trop lent : vidéo marquée en échec, réessayée plus tard (sans perdre le reste du lot)
         try:
             d = float(r.stdout.decode().strip().splitlines()[0])
             return d if 1 <= d <= 86_400 else None
@@ -155,11 +158,14 @@ class Worker:
         # 320 px de large (vidéo horizontale) ou 480 px de haut (verticale) : la taille d'une jaquette, ~8 Ko
         scale = "scale='if(gte(iw,ih),min(320,iw),-2)':'if(gte(iw,ih),-2,min(480,ih))':flags=lanczos"
         for quality in (55, 35):
-            r = subprocess.run(
-                [self.ffmpeg, "-v", "error", "-rw_timeout", "20000000", "-ss", f"{at:.2f}", "-i", url, "-frames:v", "1", "-vf", scale,
-                 "-c:v", "libwebp", "-quality", str(quality), "-f", "webp", "pipe:1"],
-                capture_output=True, timeout=120, creationflags=NO_WINDOW,
-            )
+            try:
+                r = subprocess.run(
+                    [self.ffmpeg, "-v", "error", "-rw_timeout", "20000000", "-ss", f"{at:.2f}", "-i", url, "-frames:v", "1", "-vf", scale,
+                     "-c:v", "libwebp", "-quality", str(quality), "-f", "webp", "pipe:1"],
+                    capture_output=True, timeout=120, creationflags=NO_WINDOW,
+                )
+            except subprocess.TimeoutExpired:
+                return None
             img = r.stdout
             if r.returncode == 0 and img[:4] == b"RIFF" and len(img) <= STILL_MAX_BYTES:
                 return img
@@ -201,6 +207,15 @@ class Worker:
             if ok and len(img) <= PREVIEW_MAX_BYTES:
                 return img
         return None
+
+    @staticmethod
+    def safe(fn, it: dict, d: dict) -> dict | None:
+        """Une erreur imprévue sur UNE vidéo la marque en échec (réessayée plus tard) sans faire perdre le reste du lot."""
+        try:
+            return fn(it, d)
+        except Exception as e:  # noqa: BLE001
+            log.warning("%s : erreur (%s)", it.get("title_id"), e)
+            return {"id": it["title_id"], "failed": True}
 
     # ───────── une vidéo
     def process(self, it: dict, d: dict) -> dict | None:
@@ -285,7 +300,9 @@ class Worker:
         items, d = r.get("items") or [], r.get("debrid")
         st = r.get("stats") or {}
         if not items:
-            if not r.get("room", True):
+            if r.get("configured") is False:
+                log.info("Stockage des aperçus (Cloudflare R2) non configuré sur le site : aperçus en attente.")
+            elif not r.get("room", True):
                 log.info("Stockage plein (%s Mo / %s Mo) : plus d'aperçus fabriqués.", st.get("storage_mb"), st.get("storage_max_mb"))
             return False
         if not d:
@@ -293,7 +310,7 @@ class Worker:
             return False
         t0 = time.time()
         with ThreadPoolExecutor(self.parallel) as ex:
-            results = [x for x in ex.map(lambda it: self.process_preview(it, d), items) if x]
+            results = [x for x in ex.map(lambda it: self.safe(self.process_preview, it, d), items) if x]
         if results:
             self.call("preview_report", items=[{k: v for k, v in x.items() if k != "bytes"} for x in results])
         made = [x["bytes"] for x in results if x.get("bytes")]
@@ -305,7 +322,7 @@ class Worker:
         return True
 
     def sample(self, n: int) -> None:
-        """Mesure : n aperçus GIF et WebP dans sample/, sans rien envoyer ni marquer (réservation de 20 min seulement)."""
+        """Mesure : n aperçus (format réglé) dans sample/, sans rien envoyer ni marquer (réservation de 20 min seulement)."""
         out_dir = HERE / "sample"
         out_dir.mkdir(exist_ok=True)
         r = self.call("claim_previews", n=n)
@@ -313,7 +330,8 @@ class Worker:
         if not items or not d:
             print("Rien à mesurer (aucune vidéo distribuée ou clé Alldebrid absente).")
             return
-        sizes: dict[str, list[int]] = {"gif": [], "webp": []}
+        fmts = (self.preview_format,)
+        sizes: dict[str, list[int]] = {f: [] for f in fmts}
         for it in items:
             try:
                 link = self.unlock(it["file_id"], d)
@@ -323,7 +341,7 @@ class Worker:
             dur = it.get("duration_s") or self.probe(link)
             if not dur:
                 continue
-            for fmt in ("gif", "webp"):
+            for fmt in fmts:
                 t0 = time.time()
                 img = self.preview(link, float(dur), fmt)
                 if img:
@@ -355,7 +373,7 @@ class Worker:
                     time.sleep(IDLE_SLEEP_S)
                     continue
                 with ThreadPoolExecutor(self.parallel) as ex:
-                    results = [x for x in ex.map(lambda it: self.process(it, d), items) if x]
+                    results = [x for x in ex.map(lambda it: self.safe(self.process, it, d), items) if x]
                 if results:
                     self.call("report", items=results)
                 done += len(results)

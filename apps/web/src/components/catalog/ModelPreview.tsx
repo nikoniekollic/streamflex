@@ -6,7 +6,7 @@ import { randomTitleIds } from '@/lib/playlists'
 import { PreviewGif, hoverFit } from '@/components/catalog/HoverPreview'
 
 const CLIPS = 5 // nombre de vidéos mélangées
-const STEP_MS = 3200 // durée d'un aperçu animé (4 extraits de 0,8 s)
+const STEP_MS = 2400 // durée d'un aperçu animé (3 extraits de 0,8 s)
 const known = new Map<string, string[]>() // modèle → vidéos tirées au hasard (gardées : second survol instantané)
 
 /**

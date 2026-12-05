@@ -11,8 +11,9 @@ export const stripModelMark = (url: string) => url.slice(0, -MODEL_MARK.length)
 export const isStillCover = (url: string | null | undefined): boolean => !!url && url.includes('/storage/v1/object/public/stills/')
 /** Adresse de l'image d'un film (peut ne pas exister encore : prévoir onError). */
 export const stillUrlFor = (titleId: string) => `${env.supabaseUrl}/storage/v1/object/public/stills/${titleId.toLowerCase()}.webp`
-/** Aperçu animé stocké (titles.preview_path = « <id>.gif » ou « <id>.webp », bucket public « previews ») */
-export const previewUrlFor = (path: string) => `${env.supabaseUrl}/storage/v1/object/public/previews/${encodeURIComponent(path)}`
+/** Aperçu animé stocké : titles.preview_path = adresse publique complète (Cloudflare R2) ; ancien format « <id>.webp » = bucket Supabase */
+export const previewUrlFor = (path: string) =>
+  path.startsWith('https://') ? path : `${env.supabaseUrl}/storage/v1/object/public/previews/${encodeURIComponent(path)}`
 
 function hash(seed: string): number {
   let h = 2166136261
