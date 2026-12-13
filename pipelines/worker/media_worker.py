@@ -360,9 +360,7 @@ class Worker:
                 r = self.call("claim", n=BATCH)
                 items, d = r.get("items") or [], r.get("debrid")
                 if not items:
-                    # durées et images à jour : on avance les aperçus animés (remplissage du catalogue, puis nouveautés)
-                    if self.run_previews():
-                        continue
+                    # aperçus animés stockés abandonnés (13/12) : le site refait ses aperçus à la volée
                     st = r.get("stats") or {}
                     log.info("Rien à faire (sans durée : %s, sans image : %s, images : %s Mo). Pause %s min.",
                              st.get("no_duration"), st.get("no_still"), st.get("stills_mb"), IDLE_SLEEP_S // 60)

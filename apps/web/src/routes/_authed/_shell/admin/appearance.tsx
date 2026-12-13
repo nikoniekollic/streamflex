@@ -436,10 +436,10 @@ function AppearanceAdmin() {
         </div>
       </Section>
 
-      <Section title="Bannière d’accueil" hint="Le grand bloc des nouveautés en haut de l’accueil, et le fond animé des pages de titre (l’aperçu animé de la vidéo).">
+      <Section title="Bannière d’accueil" hint="Le grand bloc des nouveautés en haut de l’accueil, et le fond vidéo des pages de titre.">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <label className="flex items-center gap-2 self-end text-sm">
-            <input type="checkbox" checked={preview.bannerVideo} onChange={(e) => edit('preview', { bannerVideo: e.target.checked })} /> Aperçu animé en fond de la bannière
+            <input type="checkbox" checked={preview.bannerVideo} onChange={(e) => edit('preview', { bannerVideo: e.target.checked })} /> Vidéo en fond de la bannière
           </label>
           <Field label="Ajustement">
             <FitSelect value={preview.bannerFit} onChange={(v) => edit('preview', { bannerFit: v })} />
@@ -447,11 +447,14 @@ function AppearanceAdmin() {
           <Field label="Cadrage">
             <PosSelect value={preview.bannerPos} onChange={(v) => edit('preview', { bannerPos: v })} />
           </Field>
+          <Field label="Durée de l’extrait en boucle">
+            <Range value={preview.bannerClip} min={10} max={90} step={5} onChange={(v) => edit('preview', { bannerClip: v })} format={(v) => `${v} s`} />
+          </Field>
         </div>
         <Demo label="Bannière" width={320} ratio="21 / 9" fit={fitCss(preview.bannerFit)} pos={CSS_POS[preview.bannerPos]} />
       </Section>
 
-      <Section title="Jaquette au repos" hint="Ce qu’on voit sans survoler : l’image de la vidéo prise par le travailleur autonome.">
+      <Section title="Jaquette au repos" hint="Ce qu’on voit sans survoler : l’image de la vidéo, et la lecture silencieuse de quelques jaquettes.">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Ajustement">
             <select className={selectCls} value={preview.cardFit} onChange={(e) => edit('preview', { cardFit: e.target.value as SiteSettings['preview']['cardFit'] })}>
@@ -460,11 +463,20 @@ function AppearanceAdmin() {
               <option value="stretch">Étirer</option>
             </select>
           </Field>
+          <Field label="Cadrage">
+            <PosSelect value={preview.restPos} onChange={(v) => edit('preview', { restPos: v })} />
+          </Field>
+          <Field label="Jaquettes qui jouent en silence au chargement">
+            <Range value={preview.ambientMax} min={0} max={12} step={1} onChange={(v) => edit('preview', { ambientMax: v })} format={(v) => (v === 0 ? 'aucune' : String(v))} />
+          </Field>
+          <label className="flex items-center gap-2 self-end text-sm">
+            <input type="checkbox" checked={preview.ambient} onChange={(e) => edit('preview', { ambient: e.target.checked })} /> Lecture silencieuse sans survol
+          </label>
         </div>
-        <Demo label="Jaquette au repos" width={120} ratio="2 / 3" fit={cardFitCss(preview.cardFit)} pos={CSS_POS.center} />
+        <Demo label="Jaquette au repos" width={120} ratio="2 / 3" fit={cardFitCss(preview.cardFit)} pos={CSS_POS[preview.restPos]} />
       </Section>
 
-      <Section title="Jaquette survolée" hint="Ce qu’on voit en passant la souris : l’aperçu animé (WebP animé muet de ~2,4 s, fabriqué une fois par vidéo), dans la miniature.">
+      <Section title="Jaquette survolée" hint="Ce qu’on voit en passant la souris : l’aperçu avec le son, dans la miniature.">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Ajustement">
             <FitSelect value={preview.fit} onChange={(v) => edit('preview', { fit: v })} />
@@ -472,6 +484,15 @@ function AppearanceAdmin() {
           <Field label="Cadrage">
             <PosSelect value={preview.hoverPos} onChange={(v) => edit('preview', { hoverPos: v })} />
           </Field>
+          <Field label="Durée de l’extrait en boucle">
+            <Range value={preview.clipSeconds} min={3} max={90} step={1} onChange={(v) => edit('preview', { clipSeconds: v })} format={(v) => `${v} s`} />
+          </Field>
+          <Field label="Volume">
+            <Range value={preview.volume} min={0} max={1} step={0.05} onChange={(v) => edit('preview', { volume: v })} format={(v) => `${Math.round(v * 100)} %`} />
+          </Field>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={preview.pauseButton} onChange={(e) => edit('preview', { pauseButton: e.target.checked })} /> Bouton pause / reprise
+          </label>
         </div>
         <Demo label="Jaquette survolée" width={120} ratio="2 / 3" fit={fitCss(preview.fit)} pos={CSS_POS[preview.hoverPos]} />
         <div>

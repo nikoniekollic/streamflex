@@ -48,7 +48,6 @@ export type Database = {
           runtime_minutes: number | null
           maturity_rating: string | null
           poster_url: string | null
-          preview_path: string | null
           backdrop_url: string | null
           logo_url: string | null
           trailer_url: string | null
@@ -73,7 +72,6 @@ export type Database = {
           runtime_minutes?: number | null
           maturity_rating?: string | null
           poster_url?: string | null
-          preview_path?: string | null
           backdrop_url?: string | null
           logo_url?: string | null
           trailer_url?: string | null
